@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+	<meta name="apple-mobile-web-app-capable" content="yes">
+	<meta name="mobile-web-app-capable" content="yes">
+	<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+	<meta name="apple-mobile-web-app-title" content="PRONTERA BOX">
+	<meta name="theme-color" content="#0b0f19">
+	<link rel="manifest" href="manifest.webmanifest">
+	<link rel="icon" type="image/png" href="icon.png">
+	<link rel="apple-touch-icon" href="icon.png">
+	<title>PRONTERA BOX : ORIGIN · Online Mobile & Web</title>
+	<style>
+		* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+		html, body {
+			position: fixed; inset: 0; margin: 0; padding: 0;
+			width: 100%; height: 100%; width: 100dvw; height: 100dvh;
+			background: #070a12; color: #f5f2e8;
+			font-family: system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif;
+			overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none;
+			display: flex; align-items: center; justify-content: center;
+		}
+		#portrait-stage {
+			position: relative;
+			width: min(100dvw, calc(100dvh * 0.5625));
+			height: min(100dvh, calc(100dvw * 1.777778));
+			background: #0b0f19;
+			box-shadow: 0 0 48px rgba(0, 0, 0, 0.85);
+			overflow: hidden;
+		}
+		@media (max-aspect-ratio: 9/16) and (pointer: coarse) {
+			#portrait-stage { width: 100dvw; height: 100dvh; }
+		}
+		#canvas {
+			display: block; width: 100% !important; height: 100% !important; outline: none;
+		}
+		#loader-overlay {
+			position: fixed; inset: 0; z-index: 30;
+			display: flex; flex-direction: column; align-items: center; justify-content: center;
+			background: radial-gradient(circle at 50% 35%, #1a2540 0%, #090d16 76%);
+			padding: 22px; transition: opacity 0.35s ease;
+		}
+		#loader-card {
+			width: min(410px, 92vw);
+			background: rgba(14, 20, 34, 0.95);
+			border: 1px solid rgba(90, 145, 220, 0.42);
+			border-radius: 14px; padding: 26px 22px;
+			box-shadow: 0 18px 48px rgba(0,0,0,0.7); text-align: center;
+		}
+		#loader-title { font-size: 21px; font-weight: 800; color: #dbeeff; margin: 0 0 6px; letter-spacing: 0.5px; }
+		#loader-sub { font-size: 12.5px; color: #b5c3dc; margin: 0 0 18px; }
+		#bar-track {
+			width: 100%; height: 14px; border-radius: 999px; overflow: hidden;
+			background: rgba(255,255,255,0.08); border: 1px solid rgba(90,145,220,0.38); margin-bottom: 10px;
+		}
+		#bar-fill {
+			width: 0%; height: 100%; border-radius: 999px;
+			background: linear-gradient(90deg, #2563eb 0%, #60a5fa 55%, #38bdf8 100%);
+			transition: width 0.12s linear;
+		}
+		#loader-status { font-size: 13px; color: #eef1f8; min-height: 20px; }
+		#loader-tip { margin-top: 14px; font-size: 11.5px; color: #8c9bb8; line-height: 1.45; }
+		#loader-error {
+			display: none; margin-top: 12px; padding: 10px; border-radius: 8px;
+			background: rgba(165, 38, 48, 0.3); border: 1px solid #e8606a; color: #ffd6da; font-size: 12px;
+		}
+	</style>
+</head>
+<body>
+	<div id="portrait-stage">
+		<canvas id="canvas" width="540" height="960" tabindex="1">เบราว์เซอร์ของคุณไม่รองรับ HTML5 WebGL2</canvas>
+	</div>
+
+	<div id="loader-overlay">
+		<div id="loader-card">
+			<h1 id="loader-title">PRONTERA BOX : ORIGIN</h1>
+			<p id="loader-sub">ผจญภัยโลก Ragnarok Online</p>
+			<div id="bar-track"><div id="bar-fill"></div></div>
+			<div id="loader-status">กำลังเชื่อมต่อเซิร์ฟเวอร์และโหลดข้อมูลเกม...</div>
+			<div id="loader-error"></div>
+			<div id="loader-tip">สามารถกดปุ่มดาวน์โหลดข้อมูลแผนที่ทั้งหมดล่วงหน้าได้ที่หน้าเข้าเกมหรือในเมนูตั้งค่า</div>
+		</div>
+	</div>
+
+	<script src="index.js"></script>
+	<script>
+	(function() {
+		const CACHE_VER = 'pbo-web-v12.0.0';
+		const PACKS_CACHE = 'pbo-packs-v2';
+		const MAPS_CDN_ROOT = 'https://landdkmc.github.io/prontera-box-origin-maps/';
+		const stageEl = document.getElementById('portrait-stage');
+		const canvasEl = document.getElementById('canvas');
+		const barFill = document.getElementById('bar-fill');
+		const statusEl = document.getElementById('loader-status');
+		const errEl = document.getElementById('loader-error');
+		const overlay = document.getElementById('loader-overlay');
+		let chunksMap = {};
+		let mapsChunksMap = null;
+
+		// Keep WebGL backing framebuffer razor-sharp (HiDPI / Retina) and locked to Portrait stage!
+		function syncCanvasResolution() {
+			if (!stageEl || !canvasEl) return;
+			const rect = stageEl.getBoundingClientRect();
+			if (rect.width < 16 || rect.height < 16) return;
+			const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+			const targetW = Math.max(540, Math.round(rect.width * dpr));
+			const targetH = Math.max(960, Math.round(rect.height * dpr));
+			if (canvasEl.width !== targetW || canvasEl.height !== targetH) {
+				canvasEl.width = targetW;
+				canvasEl.height = targetH;
+			}
+		}
+		syncCanvasResolution();
+		window.addEventListener('resize', syncCanvasResolution);
+		window.addEventListener('orientationchange', function() { setTimeout(syncCanvasResolution, 80); });
+		if (window.visualViewport) {
+			window.visualViewport.addEventListener('resize', syncCanvasResolution);
+		}
+		if (typeof ResizeObserver !== 'undefined') {
+			new ResizeObserver(syncCanvasResolution).observe(stageEl);
+		}
+
+		function setProgress(pct, msg) {
+			barFill.style.width = Math.max(0, Math.min(100, pct)).toFixed(1) + '%';
+			if (msg) statusEl.textContent = msg;
+		}
+
+		async function fetchCachedBytes(url, cacheName) {
+			let cache = null;
+			try { if ('caches' in window) cache = await caches.open(cacheName); } catch (e) {}
+			if (cache) {
+				const hit = await cache.match(url);
+				if (hit) return new Uint8Array(await hit.arrayBuffer());
+			}
+			const resp = await fetch(url, { cache: 'no-cache' });
+			if (!resp.ok) throw new Error('HTTP ' + resp.status + ' loading ' + url);
+			const buf = await resp.arrayBuffer();
+			if (cache) { try { await cache.put(url, new Response(buf.slice(0))); } catch (e) {} }
+			return new Uint8Array(buf);
+		}
+
+		async function fetchAssembledFromBase(basePrefix, mapTable, relPath, cacheName, onPartProgress) {
+			const parts = mapTable ? mapTable[relPath] : null;
+			if (!parts || !Array.isArray(parts) || parts.length === 0) {
+				const b = await fetchCachedBytes(basePrefix + relPath, cacheName);
+				if (onPartProgress) onPartProgress(1, 1);
+				return b;
+			}
+			const bufs = new Array(parts.length);
+			let total = 0;
+			for (let i = 0; i < parts.length; i++) {
+				bufs[i] = await fetchCachedBytes(basePrefix + parts[i], cacheName);
+				total += bufs[i].byteLength;
+				if (onPartProgress) onPartProgress(i + 1, parts.length);
+			}
+			const merged = new Uint8Array(total);
+			let off = 0;
+			for (let i = 0; i < bufs.length; i++) {
+				merged.set(bufs[i], off);
+				off += bufs[i].byteLength;
+			}
+			return merged;
+		}
+
+		async function fetchAssembled(relPath, cacheName, onPartProgress) {
+			return fetchAssembledFromBase('', chunksMap, relPath, cacheName, onPartProgress);
+		}
+
+		window.__pboDlState = { active: false, done: 0, total: 0, finished: false };
+
+		async function ensureMapsChunksLoaded() {
+			if (!mapsChunksMap) {
+				const mr = await fetch(MAPS_CDN_ROOT + 'chunks.json?v=' + Date.now());
+				mapsChunksMap = mr.ok ? (await mr.json()) : {};
+			}
+			return mapsChunksMap;
+		}
+
+		function resolvePackChunkUrls(packSpec) {
+			if (typeof packSpec === 'string' && packSpec.indexOf('@maps/') === 0) {
+				const fn = packSpec.substring(6).replace(/^\/+/, '');
+				const rel = fn.indexOf('packs/') === 0 ? fn : ('packs/' + fn);
+				const parts = (mapsChunksMap && Array.isArray(mapsChunksMap[rel]) && mapsChunksMap[rel].length > 0) ? mapsChunksMap[rel] : [rel];
+				return parts.map(function(p) { return MAPS_CDN_ROOT + p; });
+			}
+			let rel = String(packSpec).replace(/^\/+/, '');
+			if (rel.indexOf('packs/') !== 0) rel = 'packs/' + rel;
+			const parts = (chunksMap && Array.isArray(chunksMap[rel]) && chunksMap[rel].length > 0) ? chunksMap[rel] : [rel];
+			return parts;
+		}
+
+		async function isPackFullyCached(cache, urls) {
+			if (!cache) return false;
+			for (let i = 0; i < urls.length; i++) {
+				const hit = await cache.match(urls[i]);
+				if (!hit) return false;
+			}
+			return true;
+		}
+
+		async function cachePackToStorageOnly(cache, urls) {
+			for (let i = 0; i < urls.length; i++) {
+				const u = urls[i];
+				if (cache) {
+					const hit = await cache.match(u);
+					if (hit) continue;
+				}
+				const resp = await fetch(u, { cache: 'no-cache' });
+				if (!resp.ok) throw new Error('HTTP ' + resp.status + ' on ' + u);
+				const buf = await resp.arrayBuffer();
+				if (cache) {
+					try { await cache.put(u, new Response(buf)); } catch (e) {}
+				}
+			}
+		}
+
+		window.__pboProbeFullDownload = async function(specsJson) {
+			try {
+				const specs = JSON.parse(specsJson || '[]');
+				if (!specs.length || !('caches' in window)) return;
+				await ensureMapsChunksLoaded();
+				const cache = await caches.open(PACKS_CACHE);
+				let cachedCnt = 0;
+				for (let i = 0; i < specs.length; i++) {
+					const urls = resolvePackChunkUrls(specs[i]);
+					if (await isPackFullyCached(cache, urls)) cachedCnt++;
+				}
+				window.__pboDlState = {
+					active: false,
+					done: cachedCnt,
+					total: specs.length,
+					finished: (cachedCnt >= specs.length)
+				};
+			} catch (e) {}
+		};
+
+		window.__pboStartFullDownload = async function(specsJson) {
+			if (window.__pboDlState && window.__pboDlState.active) return;
+			try {
+				const specs = JSON.parse(specsJson || '[]');
+				if (!specs.length) {
+					window.__pboDlState = { active: false, done: 1, total: 1, finished: true };
+					return;
+				}
+				window.__pboDlState = { active: true, done: 0, total: specs.length, finished: false };
+				await ensureMapsChunksLoaded();
+				let cache = null;
+				try { if ('caches' in window) cache = await caches.open(PACKS_CACHE); } catch (e) {}
+
+				let nextIdx = 0;
+				let doneCnt = 0;
+				async function worker() {
+					while (true) {
+						const myIdx = nextIdx++;
+						if (myIdx >= specs.length) break;
+						const urls = resolvePackChunkUrls(specs[myIdx]);
+						try {
+							await cachePackToStorageOnly(cache, urls);
+						} catch (err) {
+							console.warn('[PBO Preload Retry]', specs[myIdx], err);
+							try { await cachePackToStorageOnly(cache, urls); } catch (e2) {}
+						}
+						doneCnt++;
+						window.__pboDlState = {
+							active: doneCnt < specs.length,
+							done: doneCnt,
+							total: specs.length,
+							finished: doneCnt >= specs.length
+						};
+					}
+				}
+				await Promise.all([worker(), worker(), worker(), worker()]);
+				window.__pboDlState = { active: false, done: specs.length, total: specs.length, finished: true };
+			} catch (e) {
+				console.error('[PBO Full Download Error]', e);
+				window.__pboDlState.active = false;
+			}
+		};
+
+		window.__pboPackJobs = {};
+		window.__pboFetchPack = async function(jobId, packSpec, destFsPath) {
+			window.__pboPackJobs[jobId] = 0;
+			try {
+				let bytes;
+				if (typeof packSpec === 'string' && packSpec.indexOf('@maps/') === 0) {
+					if (!mapsChunksMap) {
+						const mr = await fetch(MAPS_CDN_ROOT + 'chunks.json?v=' + Date.now());
+						mapsChunksMap = mr.ok ? (await mr.json()) : {};
+					}
+					const fn = packSpec.substring(6).replace(/^\/+/, '');
+					const rel = fn.indexOf('packs/') === 0 ? fn : ('packs/' + fn);
+					bytes = await fetchAssembledFromBase(MAPS_CDN_ROOT, mapsChunksMap, rel, PACKS_CACHE, null);
+				} else {
+					let rel = String(packSpec);
+					if (rel.indexOf('http://') === 0 || rel.indexOf('https://') === 0) {
+						const u = new URL(rel, document.baseURI);
+						const baseDir = new URL('.', document.baseURI).pathname;
+						rel = decodeURIComponent(u.pathname);
+						if (rel.startsWith(baseDir)) rel = rel.substring(baseDir.length);
+						rel = rel.replace(/^\/+/, '');
+					} else {
+						rel = rel.replace(/^\/+/, '');
+						if (rel.indexOf('packs/') !== 0) rel = 'packs/' + rel;
+					}
+					bytes = await fetchAssembledFromBase('', chunksMap, rel, PACKS_CACHE, null);
+				}
+				window.__pboEngine.copyToFS(destFsPath, bytes.buffer);
+				window.__pboPackJobs[jobId] = 1;
+			} catch (e) {
+				console.error('[PBO Pack Fetch Error]', packSpec, e);
+				window.__pboPackJobs[jobId] = -1;
+			}
+		};
+
+		async function bootGame() {
+			try {
+				syncCanvasResolution();
+				// Automatically purge outdated pbo-web-v* caches so updates take effect immediately!
+				try {
+					if ('caches' in window) {
+						const keys = await caches.keys();
+						for (let i = 0; i < keys.length; i++) {
+							if (keys[i].indexOf('pbo-web-v') === 0 && keys[i] !== CACHE_VER) {
+								await caches.delete(keys[i]);
+							}
+						}
+					}
+				} catch (ce) {}
+
+				setProgress(4, 'กำลังเตรียมข้อมูลเกม...');
+				const cResp = await fetch('chunks.json?v=' + Date.now());
+				chunksMap = await cResp.json();
+
+				setProgress(10, 'กำลังโหลดตัวเกม...');
+				const wasmBytes = await fetchAssembled('index.wasm', CACHE_VER, function(d, t) {
+					setProgress(10 + (d / t) * 28, 'กำลังโหลดระบบเกม (' + d + '/' + t + ')...');
+				});
+
+				setProgress(40, 'กำลังโหลดข้อมูลเมือง อาชีพ และสกิล...');
+				const pckBytes = await fetchAssembled('index.pck', CACHE_VER, function(d, t) {
+					setProgress(40 + (d / t) * 48, 'กำลังโหลดข้อมูลเกม (' + d + '/' + t + ')...');
+				});
+
+				setProgress(90, 'กำลังเปิดโลก PRONTERA BOX : ORIGIN...');
+				const wasmBlobUrl = URL.createObjectURL(new Blob([wasmBytes], { type: 'application/wasm' }));
+				const engine = new Engine({
+					canvasResizePolicy: 0,
+					executable: 'index',
+					mainPack: 'index.pck',
+					args: ['--main-pack', '/tmp/index.pck']
+				});
+				window.__pboEngine = engine;
+
+				const origFetch = window.fetch.bind(window);
+				window.fetch = function(input, init) {
+					const u = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
+					if (u.indexOf('index.wasm') !== -1) return origFetch(wasmBlobUrl, init);
+					return origFetch(input, init);
+				};
+
+				await engine.init('index');
+				engine.copyToFS('/tmp/index.pck', pckBytes.buffer);
+				setProgress(97, 'เข้าสู่หน้าล็อกอิน...');
+				syncCanvasResolution();
+				await engine.start({ args: ['--main-pack', '/tmp/index.pck'], canvas: canvasEl });
+				syncCanvasResolution();
+
+				setProgress(100, 'พร้อมเข้าเล่น!');
+				overlay.style.opacity = '0';
+				setTimeout(function() { overlay.style.display = 'none'; }, 380);
+			} catch (err) {
+				console.error(err);
+				errEl.style.display = 'block';
+				errEl.textContent = 'โหลดเกมไม่สำเร็จ: ' + (err && err.message ? err.message : String(err));
+			}
+		}
+		bootGame();
+	})();
+	</script>
+</body>
+</html>
